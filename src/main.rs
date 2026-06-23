@@ -1,6 +1,10 @@
 use bevy::{
     diagnostic::{Diagnostic, DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::*,
+    render::{
+        render_asset::RenderAssetUsages,
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
+    },
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,7 +25,7 @@ const PADDLE_HEIGHT: f32 = 120.0;
 const HUMAN_COLOR: Color = Color::srgb(0.0, 0.45, 0.7);
 const COMPUTER_COLOR: Color = Color::srgb(0.9, 0.62, 0.0);
 
-const BALL_SIZE: f32 = 20.0;
+const BALL_SIZE: f32 = 32.0;
 const MIDDLE_PLAYER_WIDTH: f32 = 28.0;
 const MIDDLE_PLAYER_HEIGHT: f32 = 82.0;
 const MIDDLE_PLAYER_BASE_SPEED: f32 = 120.0;
@@ -138,7 +142,74 @@ fn main() {
         .run();
 }
 
-fn setup(mut commands: Commands) {
+fn create_metallic_ball_texture(mut images: ResMut<Assets<Image>>) -> Handle<Image> {
+    let tex_size = 128u32;
+    let radius = (tex_size / 2) as f32 - 2.0;
+    let center = tex_size as f32 / 2.0;
+    let mut data = vec![0u8; (tex_size * tex_size * 4) as usize];
+
+    for y in 0..tex_size {
+        for x in 0..tex_size {
+            let dx = x as f32 - center;
+            let dy = y as f32 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let i = ((y * tex_size + x) * 4) as usize;
+
+            if dist > radius {
+                data[i + 3] = 0;
+                continue;
+            }
+
+            let nx = dx / radius;
+            let ny = dy / radius;
+            let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+
+            let lx = -0.4f32;
+            let ly = -0.7f32;
+            let lz = 0.6f32;
+            let ln = (lx * lx + ly * ly + lz * lz).sqrt();
+            let lx = lx / ln;
+            let ly = ly / ln;
+            let lz = lz / ln;
+
+            let diff = (nx * lx + ny * ly + nz * lz).max(0.0);
+
+            let hx = lx;
+            let hy = ly;
+            let hz = lz + 1.0;
+            let hn = (hx * hx + hy * hy + hz * hz).sqrt();
+            let (hx, hy, hz) = (hx / hn, hy / hn, hz / hn);
+            let ndoth = (nx * hx + ny * hy + nz * hz).max(0.0);
+            let spec = ndoth.powf(48.0);
+
+            let norm = dist / radius;
+            let edge = 1.0 - norm * 0.35;
+            let light = (diff * 0.6 + 0.15) * edge + spec * 0.9;
+
+            // Chrome metalik: hafif mavi-gri ton
+            let r = ((180.0 * light) as u8).min(255);
+            let g = ((195.0 * light) as u8).min(255);
+            let b = ((215.0 * light) as u8).min(255);
+
+            data[i] = r;
+            data[i + 1] = g;
+            data[i + 2] = b;
+            data[i + 3] = 255;
+        }
+    }
+
+    let image = Image::new(
+        Extent3d { width: tex_size, height: tex_size, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+
+    images.add(image)
+}
+
+fn setup(mut commands: Commands, images: ResMut<Assets<Image>>) {
     commands.spawn(Camera2d);
 
     spawn_borders(&mut commands);
@@ -160,8 +231,13 @@ fn setup(mut commands: Commands) {
     ));
 
     // Top
+    let ball_texture = create_metallic_ball_texture(images);
     commands.spawn((
-        Sprite::from_color(Color::srgb(1.0, 1.0, 0.0), Vec2::splat(BALL_SIZE)),
+        Sprite {
+            image: ball_texture,
+            custom_size: Some(Vec2::splat(BALL_SIZE)),
+            ..default()
+        },
         Transform::from_xyz(0.0, 0.0, 0.0),
         Ball {
             velocity: Vec2::new(BALL_SPEED, BALL_SPEED),
@@ -592,23 +668,16 @@ fn ball_collision(
     }
 
     for (_, middle_player_transform) in &middle_player_query {
-        let mx = middle_player_transform.translation.x;
-        let bx = ball_transform.translation.x;
-
-        // Arkadan yaklaşan top orta parçaların içinden geçsin
-        if (mx > 0.0 && bx > mx) || (mx < 0.0 && bx < mx) {
-            continue;
-        }
-
+        let s = middle_player_transform.scale.x;
         let did_hit = bounce_ball_from_body(
             &mut ball,
             &mut ball_transform,
             middle_player_transform,
-            Vec2::new(MIDDLE_PLAYER_WIDTH, MIDDLE_PLAYER_HEIGHT),
+            Vec2::new(MIDDLE_PLAYER_WIDTH * s, MIDDLE_PLAYER_HEIGHT * s),
         );
 
         if did_hit {
-            let owner = match middle_player_side(mx) {
+            let owner = match middle_player_side(middle_player_transform.translation.x) {
                 MiddleSpawnSide::Human => PlayerOwner::Human,
                 MiddleSpawnSide::Computer => PlayerOwner::Computer,
             };

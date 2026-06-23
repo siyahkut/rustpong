@@ -1,9 +1,14 @@
-use bevy::prelude::*;
+use bevy::{
+    diagnostic::{Diagnostic, DiagnosticsStore, FrameTimeDiagnosticsPlugin},
+    prelude::*,
+};
 
 const WINDOW_WIDTH: f32 = 1280.0;
 const WINDOW_HEIGHT: f32 = 720.0;
 
 const PADDLE_SPEED: f32 = 500.0;
+const COMPUTER_PADDLE_SPEED: f32 = 430.0;
+const COMPUTER_DEAD_ZONE: f32 = 8.0;
 const BALL_SPEED: f32 = 400.0;
 
 const PADDLE_WIDTH: f32 = 20.0;
@@ -17,22 +22,43 @@ struct Paddle {
 }
 
 #[derive(Component)]
+struct HumanPaddle;
+
+#[derive(Component)]
+struct ComputerPaddle;
+
+#[derive(Component)]
 struct Ball {
     velocity: Vec2,
 }
 
+#[derive(Component)]
+struct FpsText;
+
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Rust Pong".into(),
-                resolution: (WINDOW_WIDTH, WINDOW_HEIGHT).into(),
+        .add_plugins((
+            DefaultPlugins.set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "Rust Pong".into(),
+                    resolution: (WINDOW_WIDTH, WINDOW_HEIGHT).into(),
+                    ..default()
+                }),
                 ..default()
             }),
-            ..default()
-        }))
+            FrameTimeDiagnosticsPlugin::default(),
+        ))
         .add_systems(Startup, setup)
-        .add_systems(Update, (paddle_movement, ball_movement, ball_collision))
+        .add_systems(
+            Update,
+            (
+                paddle_movement,
+                computer_paddle_movement,
+                ball_movement,
+                ball_collision,
+                update_fps_text,
+            ),
+        )
         .run();
 }
 
@@ -44,13 +70,15 @@ fn setup(mut commands: Commands) {
         Sprite::from_color(Color::WHITE, Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT)),
         Transform::from_xyz(-550.0, 0.0, 0.0),
         Paddle { player: 1 },
+        HumanPaddle,
     ));
 
-    // Sağ raket
+    // Sağ raket (bilgisayar)
     commands.spawn((
         Sprite::from_color(Color::WHITE, Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT)),
         Transform::from_xyz(550.0, 0.0, 0.0),
         Paddle { player: 2 },
+        ComputerPaddle,
     ));
 
     // Top
@@ -61,12 +89,28 @@ fn setup(mut commands: Commands) {
             velocity: Vec2::new(BALL_SPEED, BALL_SPEED),
         },
     ));
+
+    commands.spawn((
+        Text::new("FPS: --"),
+        TextFont {
+            font_size: 22.0,
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(12.0),
+            left: Val::Px(12.0),
+            ..default()
+        },
+        FpsText,
+    ));
 }
 
 fn paddle_movement(
     keyboard: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
-    mut query: Query<(&Paddle, &mut Transform)>,
+    mut query: Query<(&Paddle, &mut Transform), (With<HumanPaddle>, Without<ComputerPaddle>)>,
 ) {
     for (paddle, mut transform) in &mut query {
         let mut direction = 0.0;
@@ -97,6 +141,25 @@ fn paddle_movement(
 
         transform.translation.y = transform.translation.y.clamp(-limit, limit);
     }
+}
+
+fn computer_paddle_movement(
+    time: Res<Time>,
+    ball_query: Query<&Transform, (With<Ball>, Without<Paddle>)>,
+    mut paddle_query: Query<&mut Transform, (With<ComputerPaddle>, Without<HumanPaddle>)>,
+) {
+    let ball_transform = ball_query.single().unwrap();
+    let mut paddle_transform = paddle_query.single_mut().unwrap();
+
+    let distance = ball_transform.translation.y - paddle_transform.translation.y;
+
+    if distance.abs() > COMPUTER_DEAD_ZONE {
+        let max_step = COMPUTER_PADDLE_SPEED * time.delta_secs();
+        paddle_transform.translation.y += distance.clamp(-max_step, max_step);
+    }
+
+    let limit = WINDOW_HEIGHT / 2.0 - PADDLE_HEIGHT / 2.0;
+    paddle_transform.translation.y = paddle_transform.translation.y.clamp(-limit, limit);
 }
 
 fn ball_movement(time: Res<Time>, mut query: Query<(&mut Transform, &Ball)>) {
@@ -138,5 +201,18 @@ fn ball_collision(
     if ball_transform.translation.x.abs() > WINDOW_WIDTH / 2.0 {
         ball_transform.translation = Vec3::ZERO;
         ball.velocity.x *= -1.0;
+    }
+}
+
+fn update_fps_text(diagnostics: Res<DiagnosticsStore>, mut query: Query<&mut Text, With<FpsText>>) {
+    let Some(fps) = diagnostics
+        .get(&FrameTimeDiagnosticsPlugin::FPS)
+        .and_then(Diagnostic::smoothed)
+    else {
+        return;
+    };
+
+    for mut text in &mut query {
+        text.0 = format!("FPS: {fps:.0}");
     }
 }

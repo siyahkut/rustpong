@@ -37,6 +37,8 @@ const TREASURE_COUNT: usize = 1;
 const TREASURE_SIZE: f32 = 44.0;
 const TREASURE_ARM_THICKNESS: f32 = 14.0;
 const CLOCK_SLOWDOWN: f32 = 0.72;
+const BEHIND_HIT_SLOWDOWN: f32 = 0.45;
+const BEHIND_MIN_SPEED: f32 = 300.0;
 const BORDER_THICKNESS: f32 = 4.0;
 
 #[derive(Component)]
@@ -668,7 +670,11 @@ fn ball_collision(
     }
 
     for (_, middle_player_transform) in &middle_player_query {
+        let mx = middle_player_transform.translation.x;
         let s = middle_player_transform.scale.x;
+        let bx = ball_transform.translation.x;
+        let from_behind = (mx < 0.0 && bx > mx) || (mx > 0.0 && bx < mx);
+
         let did_hit = bounce_ball_from_body(
             &mut ball,
             &mut ball_transform,
@@ -677,13 +683,18 @@ fn ball_collision(
         );
 
         if did_hit {
-            let owner = match middle_player_side(middle_player_transform.translation.x) {
+            let owner = match middle_player_side(mx) {
                 MiddleSpawnSide::Human => PlayerOwner::Human,
                 MiddleSpawnSide::Computer => PlayerOwner::Computer,
             };
 
             last_hit.player = owner;
             aim_ball_at_opponent(&mut ball, owner);
+
+            if from_behind {
+                ball.velocity = (ball.velocity * BEHIND_HIT_SLOWDOWN)
+                    .clamp_length_min(BEHIND_MIN_SPEED);
+            }
         }
     }
 
@@ -797,6 +808,13 @@ fn bounce_ball_from_body(
             ball.velocity.y *= -1.0;
             speed_up_ball(ball);
         }
+    }
+
+    // Köşeye yakın vuruşlarda top o yöne hafif yönelsin
+    let corner_strength = overlap_x.min(overlap_y) / overlap_x.max(overlap_y);
+    if corner_strength > 0.15 {
+        ball.velocity.x += offset.x.signum() * corner_strength * 45.0;
+        ball.velocity.y += offset.y.signum() * corner_strength * 45.0;
     }
 
     true

@@ -108,8 +108,8 @@ fn ball_movement(time: Res<Time>, mut query: Query<(&mut Transform, &Ball)>) {
 }
 
 fn ball_collision(
-    mut ball_query: Query<(&mut Ball, &mut Transform)>,
-    paddle_query: Query<&Transform, With<Paddle>>,
+    mut ball_query: Query<(&mut Ball, &mut Transform), Without<Paddle>>,
+    paddle_query: Query<&Transform, (With<Paddle>, Without<Ball>)>,
 ) {
     let (mut ball, mut ball_transform) = ball_query.single_mut().unwrap();
 

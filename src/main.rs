@@ -689,11 +689,17 @@ fn ball_collision(
             };
 
             last_hit.player = owner;
-            aim_ball_at_opponent(&mut ball, owner);
 
             if from_behind {
+                let x_speed = ball.velocity.x.abs().max(BALL_SPEED * 0.55);
+                ball.velocity.x = match owner {
+                    PlayerOwner::Human => -x_speed,
+                    PlayerOwner::Computer => x_speed,
+                };
                 ball.velocity = (ball.velocity * BEHIND_HIT_SLOWDOWN)
                     .clamp_length_min(BEHIND_MIN_SPEED);
+            } else {
+                aim_ball_at_opponent(&mut ball, owner);
             }
         }
     }
@@ -785,36 +791,28 @@ fn bounce_ball_from_body(
     body_size: Vec2,
 ) -> bool {
     let offset = ball_transform.translation - body_transform.translation;
-    let overlap_x = (body_size.x + BALL_SIZE) / 2.0 - offset.x.abs();
-    let overlap_y = (body_size.y + BALL_SIZE) / 2.0 - offset.y.abs();
+    let half = body_size / 2.0;
+    let overlap_x = half.x + BALL_SIZE / 2.0 - offset.x.abs();
+    let overlap_y = half.y + BALL_SIZE / 2.0 - offset.y.abs();
 
     if overlap_x <= 0.0 || overlap_y <= 0.0 {
         return false;
     }
 
     if overlap_x < overlap_y {
-        let direction = if offset.x >= 0.0 { 1.0 } else { -1.0 };
-        ball_transform.translation.x += overlap_x * direction;
-
-        if ball.velocity.x.signum() != direction {
+        let dir = offset.x.signum();
+        ball_transform.translation.x += (overlap_x + 0.5) * dir;
+        if ball.velocity.x * dir < 0.0 {
             ball.velocity.x *= -1.0;
             speed_up_ball(ball);
         }
     } else {
-        let direction = if offset.y >= 0.0 { 1.0 } else { -1.0 };
-        ball_transform.translation.y += overlap_y * direction;
-
-        if ball.velocity.y.signum() != direction {
+        let dir = offset.y.signum();
+        ball_transform.translation.y += (overlap_y + 0.5) * dir;
+        if ball.velocity.y * dir < 0.0 {
             ball.velocity.y *= -1.0;
             speed_up_ball(ball);
         }
-    }
-
-    // Köşeye yakın vuruşlarda top o yöne hafif yönelsin
-    let corner_strength = overlap_x.min(overlap_y) / overlap_x.max(overlap_y);
-    if corner_strength > 0.15 {
-        ball.velocity.x += offset.x.signum() * corner_strength * 45.0;
-        ball.velocity.y += offset.y.signum() * corner_strength * 45.0;
     }
 
     true

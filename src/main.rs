@@ -70,14 +70,17 @@ fn main() {
         .add_systems(
             Update,
             (
-                paddle_movement,
-                computer_paddle_movement,
                 reset_game,
-                ball_movement,
-                ball_collision,
-                update_score_text,
-                update_fps_text,
-            ),
+                (
+                    paddle_movement,
+                    computer_paddle_movement,
+                    ball_movement,
+                    ball_collision,
+                    update_score_text,
+                    update_fps_text,
+                ),
+            )
+                .chain(),
         )
         .run();
 }
@@ -323,8 +326,7 @@ fn reset_game(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut score: ResMut<Score>,
     mut ball_query: Query<(&mut Ball, &mut Transform), With<Ball>>,
-    mut human_paddle_query: Query<&mut Transform, (With<HumanPaddle>, Without<ComputerPaddle>)>,
-    mut computer_paddle_query: Query<&mut Transform, (With<ComputerPaddle>, Without<HumanPaddle>)>,
+    mut paddle_query: Query<&mut Transform, With<Paddle>>,
 ) {
     if !keyboard.just_pressed(KeyCode::KeyR) {
         return;
@@ -337,11 +339,9 @@ fn reset_game(
     ball_transform.translation = Vec3::ZERO;
     ball.velocity = Vec2::new(BALL_SPEED, BALL_SPEED);
 
-    let mut human_paddle_transform = human_paddle_query.single_mut().unwrap();
-    human_paddle_transform.translation.y = 0.0;
-
-    let mut computer_paddle_transform = computer_paddle_query.single_mut().unwrap();
-    computer_paddle_transform.translation.y = 0.0;
+    for mut paddle_transform in &mut paddle_query {
+        paddle_transform.translation.y = 0.0;
+    }
 }
 
 fn ball_collision(

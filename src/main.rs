@@ -19,6 +19,7 @@ const BALL_SIZE: f32 = 20.0;
 const MIDDLE_PLAYER_COUNT: usize = 2;
 const MIDDLE_PLAYER_WIDTH: f32 = 28.0;
 const MIDDLE_PLAYER_HEIGHT: f32 = 82.0;
+const BORDER_THICKNESS: f32 = 4.0;
 
 #[derive(Component)]
 struct Paddle {
@@ -71,6 +72,7 @@ fn main() {
             (
                 paddle_movement,
                 computer_paddle_movement,
+                reset_game,
                 ball_movement,
                 ball_collision,
                 update_score_text,
@@ -83,9 +85,14 @@ fn main() {
 fn setup(mut commands: Commands) {
     commands.spawn(Camera2d);
 
+    spawn_borders(&mut commands);
+
     // Sol raket
     commands.spawn((
-        Sprite::from_color(Color::WHITE, Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT)),
+        Sprite::from_color(
+            Color::srgb(0.15, 0.9, 0.45),
+            Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT),
+        ),
         Transform::from_xyz(-550.0, 0.0, 0.0),
         Paddle { player: 1 },
         HumanPaddle,
@@ -93,7 +100,10 @@ fn setup(mut commands: Commands) {
 
     // Sağ raket (bilgisayar)
     commands.spawn((
-        Sprite::from_color(Color::WHITE, Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT)),
+        Sprite::from_color(
+            Color::srgb(1.0, 0.25, 0.35),
+            Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT),
+        ),
         Transform::from_xyz(550.0, 0.0, 0.0),
         Paddle { player: 2 },
         ComputerPaddle,
@@ -145,30 +155,71 @@ fn setup(mut commands: Commands) {
     ));
 }
 
+fn spawn_borders(commands: &mut Commands) {
+    let color = Color::srgb(0.35, 0.35, 0.35);
+    let half_width = WINDOW_WIDTH / 2.0;
+    let half_height = WINDOW_HEIGHT / 2.0;
+
+    commands.spawn((
+        Sprite::from_color(color, Vec2::new(WINDOW_WIDTH, BORDER_THICKNESS)),
+        Transform::from_xyz(0.0, half_height, 0.0),
+    ));
+
+    commands.spawn((
+        Sprite::from_color(color, Vec2::new(WINDOW_WIDTH, BORDER_THICKNESS)),
+        Transform::from_xyz(0.0, -half_height, 0.0),
+    ));
+
+    commands.spawn((
+        Sprite::from_color(color, Vec2::new(BORDER_THICKNESS, WINDOW_HEIGHT)),
+        Transform::from_xyz(-half_width, 0.0, 0.0),
+    ));
+
+    commands.spawn((
+        Sprite::from_color(color, Vec2::new(BORDER_THICKNESS, WINDOW_HEIGHT)),
+        Transform::from_xyz(half_width, 0.0, 0.0),
+    ));
+}
+
 fn spawn_middle_players(commands: &mut Commands) {
     let mut rng = SimpleRng::from_time();
 
     for index in 0..MIDDLE_PLAYER_COUNT {
-        let mut x = rng.range(-320.0, 320.0);
-        let mut y = rng.range(-220.0, 220.0);
-
-        if x.abs() < 80.0 && y.abs() < 80.0 {
-            x += 140.0 * if x >= 0.0 { 1.0 } else { -1.0 };
-            y += 90.0 * if y >= 0.0 { 1.0 } else { -1.0 };
-        }
-
         let color = if index % 2 == 0 {
             Color::srgb(0.2, 0.85, 1.0)
         } else {
             Color::srgb(1.0, 0.35, 0.45)
         };
 
-        commands.spawn((
-            Sprite::from_color(color, Vec2::new(MIDDLE_PLAYER_WIDTH, MIDDLE_PLAYER_HEIGHT)),
-            Transform::from_xyz(x, y, 0.0),
-            MiddlePlayer,
-        ));
+        spawn_middle_player_with(&mut rng, commands, color);
     }
+}
+
+fn spawn_middle_player(commands: &mut Commands) {
+    let mut rng = SimpleRng::from_time();
+    let color = if rng.next_f32() > 0.5 {
+        Color::srgb(0.2, 0.85, 1.0)
+    } else {
+        Color::srgb(1.0, 0.35, 0.45)
+    };
+
+    spawn_middle_player_with(&mut rng, commands, color);
+}
+
+fn spawn_middle_player_with(rng: &mut SimpleRng, commands: &mut Commands, color: Color) {
+    let mut x = rng.range(-320.0, 320.0);
+    let mut y = rng.range(-220.0, 220.0);
+
+    if x.abs() < 80.0 && y.abs() < 80.0 {
+        x += 140.0 * if x >= 0.0 { 1.0 } else { -1.0 };
+        y += 90.0 * if y >= 0.0 { 1.0 } else { -1.0 };
+    }
+
+    commands.spawn((
+        Sprite::from_color(color, Vec2::new(MIDDLE_PLAYER_WIDTH, MIDDLE_PLAYER_HEIGHT)),
+        Transform::from_xyz(x, y, 0.0),
+        MiddlePlayer,
+    ));
 }
 
 struct SimpleRng {
@@ -268,6 +319,31 @@ fn ball_movement(time: Res<Time>, mut query: Query<(&mut Transform, &Ball)>) {
     }
 }
 
+fn reset_game(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut score: ResMut<Score>,
+    mut ball_query: Query<(&mut Ball, &mut Transform), With<Ball>>,
+    mut human_paddle_query: Query<&mut Transform, (With<HumanPaddle>, Without<ComputerPaddle>)>,
+    mut computer_paddle_query: Query<&mut Transform, (With<ComputerPaddle>, Without<HumanPaddle>)>,
+) {
+    if !keyboard.just_pressed(KeyCode::KeyR) {
+        return;
+    }
+
+    score.player = 0;
+    score.computer = 0;
+
+    let (mut ball, mut ball_transform) = ball_query.single_mut().unwrap();
+    ball_transform.translation = Vec3::ZERO;
+    ball.velocity = Vec2::new(BALL_SPEED, BALL_SPEED);
+
+    let mut human_paddle_transform = human_paddle_query.single_mut().unwrap();
+    human_paddle_transform.translation.y = 0.0;
+
+    let mut computer_paddle_transform = computer_paddle_query.single_mut().unwrap();
+    computer_paddle_transform.translation.y = 0.0;
+}
+
 fn ball_collision(
     mut commands: Commands,
     mut score: ResMut<Score>,
@@ -278,13 +354,19 @@ fn ball_collision(
     let (mut ball, mut ball_transform) = ball_query.single_mut().unwrap();
 
     // Üst-alt duvar
-    let top = WINDOW_HEIGHT / 2.0;
-    let bottom = -WINDOW_HEIGHT / 2.0;
+    let top = WINDOW_HEIGHT / 2.0 - BALL_SIZE / 2.0;
+    let bottom = -WINDOW_HEIGHT / 2.0 + BALL_SIZE / 2.0;
 
-    if ball_transform.translation.y + BALL_SIZE / 2.0 > top
-        || ball_transform.translation.y - BALL_SIZE / 2.0 < bottom
-    {
-        ball.velocity.y *= -1.0;
+    if ball_transform.translation.y > top {
+        ball_transform.translation.y = top;
+        if ball.velocity.y > 0.0 {
+            ball.velocity.y *= -1.0;
+        }
+    } else if ball_transform.translation.y < bottom {
+        ball_transform.translation.y = bottom;
+        if ball.velocity.y < 0.0 {
+            ball.velocity.y *= -1.0;
+        }
     }
 
     // Raket çarpışmaları
@@ -307,6 +389,7 @@ fn ball_collision(
 
         if did_hit {
             commands.entity(middle_player_entity).despawn();
+            spawn_middle_player(&mut commands);
         }
     }
 
@@ -337,11 +420,19 @@ fn bounce_ball_from_body(
     }
 
     if overlap_x < overlap_y {
-        ball.velocity.x *= -1.0;
-        ball_transform.translation.x += overlap_x * offset.x.signum();
+        let direction = if offset.x >= 0.0 { 1.0 } else { -1.0 };
+        ball_transform.translation.x += overlap_x * direction;
+
+        if ball.velocity.x.signum() != direction {
+            ball.velocity.x *= -1.0;
+        }
     } else {
-        ball.velocity.y *= -1.0;
-        ball_transform.translation.y += overlap_y * offset.y.signum();
+        let direction = if offset.y >= 0.0 { 1.0 } else { -1.0 };
+        ball_transform.translation.y += overlap_y * direction;
+
+        if ball.velocity.y.signum() != direction {
+            ball.velocity.y *= -1.0;
+        }
     }
 
     true

@@ -32,11 +32,21 @@ struct Ball {
     velocity: Vec2,
 }
 
+#[derive(Resource, Default)]
+struct Score {
+    player: u32,
+    computer: u32,
+}
+
+#[derive(Component)]
+struct ScoreText;
+
 #[derive(Component)]
 struct FpsText;
 
 fn main() {
     App::new()
+        .insert_resource(Score::default())
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
@@ -56,6 +66,7 @@ fn main() {
                 computer_paddle_movement,
                 ball_movement,
                 ball_collision,
+                update_score_text,
                 update_fps_text,
             ),
         )
@@ -88,6 +99,24 @@ fn setup(mut commands: Commands) {
         Ball {
             velocity: Vec2::new(BALL_SPEED, BALL_SPEED),
         },
+    ));
+
+    commands.spawn((
+        Text::new("0 - 0"),
+        TextFont {
+            font_size: 48.0,
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        TextLayout::new_with_justify(JustifyText::Center),
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(16.0),
+            left: Val::Px(0.0),
+            width: Val::Percent(100.0),
+            ..default()
+        },
+        ScoreText,
     ));
 
     commands.spawn((
@@ -178,6 +207,7 @@ fn ball_movement(time: Res<Time>, mut query: Query<(&mut Transform, &Ball)>) {
 }
 
 fn ball_collision(
+    mut score: ResMut<Score>,
     mut ball_query: Query<(&mut Ball, &mut Transform), Without<Paddle>>,
     paddle_query: Query<&Transform, (With<Paddle>, Without<Ball>)>,
 ) {
@@ -205,9 +235,24 @@ fn ball_collision(
     }
 
     // Sayı olduysa resetle
-    if ball_transform.translation.x.abs() > WINDOW_WIDTH / 2.0 {
+    if ball_transform.translation.x > WINDOW_WIDTH / 2.0 {
+        score.player += 1;
         ball_transform.translation = Vec3::ZERO;
         ball.velocity.x *= -1.0;
+    } else if ball_transform.translation.x < -WINDOW_WIDTH / 2.0 {
+        score.computer += 1;
+        ball_transform.translation = Vec3::ZERO;
+        ball.velocity.x *= -1.0;
+    }
+}
+
+fn update_score_text(score: Res<Score>, mut query: Query<&mut Text, With<ScoreText>>) {
+    if !score.is_changed() {
+        return;
+    }
+
+    for mut text in &mut query {
+        text.0 = format!("{} - {}", score.player, score.computer);
     }
 }
 

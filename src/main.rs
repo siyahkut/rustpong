@@ -2,6 +2,7 @@ use bevy::{
     diagnostic::{Diagnostic, DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::*,
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const WINDOW_WIDTH: f32 = 1280.0;
 const WINDOW_HEIGHT: f32 = 720.0;
@@ -15,6 +16,9 @@ const PADDLE_WIDTH: f32 = 20.0;
 const PADDLE_HEIGHT: f32 = 120.0;
 
 const BALL_SIZE: f32 = 20.0;
+const MIDDLE_PLAYER_COUNT: usize = 2;
+const MIDDLE_PLAYER_WIDTH: f32 = 28.0;
+const MIDDLE_PLAYER_HEIGHT: f32 = 82.0;
 
 #[derive(Component)]
 struct Paddle {
@@ -26,6 +30,9 @@ struct HumanPaddle;
 
 #[derive(Component)]
 struct ComputerPaddle;
+
+#[derive(Component)]
+struct MiddlePlayer;
 
 #[derive(Component)]
 struct Ball {
@@ -101,6 +108,8 @@ fn setup(mut commands: Commands) {
         },
     ));
 
+    spawn_middle_players(&mut commands);
+
     commands.spawn((
         Text::new("0 - 0"),
         TextFont {
@@ -134,6 +143,59 @@ fn setup(mut commands: Commands) {
         },
         FpsText,
     ));
+}
+
+fn spawn_middle_players(commands: &mut Commands) {
+    let mut rng = SimpleRng::from_time();
+
+    for index in 0..MIDDLE_PLAYER_COUNT {
+        let mut x = rng.range(-320.0, 320.0);
+        let mut y = rng.range(-220.0, 220.0);
+
+        if x.abs() < 80.0 && y.abs() < 80.0 {
+            x += 140.0 * if x >= 0.0 { 1.0 } else { -1.0 };
+            y += 90.0 * if y >= 0.0 { 1.0 } else { -1.0 };
+        }
+
+        let color = if index % 2 == 0 {
+            Color::srgb(0.2, 0.85, 1.0)
+        } else {
+            Color::srgb(1.0, 0.35, 0.45)
+        };
+
+        commands.spawn((
+            Sprite::from_color(color, Vec2::new(MIDDLE_PLAYER_WIDTH, MIDDLE_PLAYER_HEIGHT)),
+            Transform::from_xyz(x, y, 0.0),
+            MiddlePlayer,
+        ));
+    }
+}
+
+struct SimpleRng {
+    state: u64,
+}
+
+impl SimpleRng {
+    fn from_time() -> Self {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() as u64)
+            .unwrap_or(0x5eed);
+
+        Self { state: seed }
+    }
+
+    fn next_f32(&mut self) -> f32 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+
+        (self.state as f64 / u64::MAX as f64) as f32
+    }
+
+    fn range(&mut self, min: f32, max: f32) -> f32 {
+        min + (max - min) * self.next_f32()
+    }
 }
 
 fn paddle_movement(
@@ -207,9 +269,11 @@ fn ball_movement(time: Res<Time>, mut query: Query<(&mut Transform, &Ball)>) {
 }
 
 fn ball_collision(
+    mut commands: Commands,
     mut score: ResMut<Score>,
-    mut ball_query: Query<(&mut Ball, &mut Transform), Without<Paddle>>,
+    mut ball_query: Query<(&mut Ball, &mut Transform), With<Ball>>,
     paddle_query: Query<&Transform, (With<Paddle>, Without<Ball>)>,
+    middle_player_query: Query<(Entity, &Transform), (With<MiddlePlayer>, Without<Ball>)>,
 ) {
     let (mut ball, mut ball_transform) = ball_query.single_mut().unwrap();
 
@@ -225,12 +289,24 @@ fn ball_collision(
 
     // Raket çarpışmaları
     for paddle_transform in &paddle_query {
-        let dx = (ball_transform.translation.x - paddle_transform.translation.x).abs();
+        bounce_ball_from_body(
+            &mut ball,
+            &mut ball_transform,
+            paddle_transform,
+            Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT),
+        );
+    }
 
-        let dy = (ball_transform.translation.y - paddle_transform.translation.y).abs();
+    for (middle_player_entity, middle_player_transform) in &middle_player_query {
+        let did_hit = bounce_ball_from_body(
+            &mut ball,
+            &mut ball_transform,
+            middle_player_transform,
+            Vec2::new(MIDDLE_PLAYER_WIDTH, MIDDLE_PLAYER_HEIGHT),
+        );
 
-        if dx < (PADDLE_WIDTH + BALL_SIZE) / 2.0 && dy < (PADDLE_HEIGHT + BALL_SIZE) / 2.0 {
-            ball.velocity.x *= -1.0;
+        if did_hit {
+            commands.entity(middle_player_entity).despawn();
         }
     }
 
@@ -244,6 +320,31 @@ fn ball_collision(
         ball_transform.translation = Vec3::ZERO;
         ball.velocity.x *= -1.0;
     }
+}
+
+fn bounce_ball_from_body(
+    ball: &mut Ball,
+    ball_transform: &mut Transform,
+    body_transform: &Transform,
+    body_size: Vec2,
+) -> bool {
+    let offset = ball_transform.translation - body_transform.translation;
+    let overlap_x = (body_size.x + BALL_SIZE) / 2.0 - offset.x.abs();
+    let overlap_y = (body_size.y + BALL_SIZE) / 2.0 - offset.y.abs();
+
+    if overlap_x <= 0.0 || overlap_y <= 0.0 {
+        return false;
+    }
+
+    if overlap_x < overlap_y {
+        ball.velocity.x *= -1.0;
+        ball_transform.translation.x += overlap_x * offset.x.signum();
+    } else {
+        ball.velocity.y *= -1.0;
+        ball_transform.translation.y += overlap_y * offset.y.signum();
+    }
+
+    true
 }
 
 fn update_score_text(score: Res<Score>, mut query: Query<&mut Text, With<ScoreText>>) {

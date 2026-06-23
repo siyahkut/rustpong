@@ -8,17 +8,31 @@ const WINDOW_WIDTH: f32 = 1280.0;
 const WINDOW_HEIGHT: f32 = 720.0;
 
 const PADDLE_SPEED: f32 = 500.0;
-const COMPUTER_PADDLE_SPEED: f32 = 430.0;
-const COMPUTER_DEAD_ZONE: f32 = 8.0;
-const BALL_SPEED: f32 = 400.0;
+const COMPUTER_PADDLE_MIN_SPEED: f32 = 230.0;
+const COMPUTER_PADDLE_MAX_SPEED: f32 = 410.0;
+const COMPUTER_DEAD_ZONE: f32 = 18.0;
+const COMPUTER_TRACKING_ERROR: f32 = 34.0;
+const BALL_SPEED: f32 = 540.0;
+const BALL_MAX_SPEED: f32 = 900.0;
+const BALL_SPEEDUP_ON_HIT: f32 = 1.045;
 
 const PADDLE_WIDTH: f32 = 20.0;
 const PADDLE_HEIGHT: f32 = 120.0;
+const HUMAN_COLOR: Color = Color::srgb(0.0, 0.45, 0.7);
+const COMPUTER_COLOR: Color = Color::srgb(0.9, 0.62, 0.0);
 
 const BALL_SIZE: f32 = 20.0;
-const MIDDLE_PLAYER_COUNT: usize = 2;
 const MIDDLE_PLAYER_WIDTH: f32 = 28.0;
 const MIDDLE_PLAYER_HEIGHT: f32 = 82.0;
+const MIDDLE_PLAYER_BASE_SPEED: f32 = 120.0;
+const MIDDLE_PLAYER_NEAR_SPEED_BONUS: f32 = 360.0;
+const MIDDLE_PLAYER_SPEED_DISTANCE: f32 = 520.0;
+const MIDDLE_PLAYER_MAX_SCALE: f32 = 1.35;
+const MAX_MIDDLE_PLAYERS_PER_SIDE: usize = 3;
+const TREASURE_COUNT: usize = 1;
+const TREASURE_SIZE: f32 = 44.0;
+const TREASURE_ARM_THICKNESS: f32 = 14.0;
+const CLOCK_SLOWDOWN: f32 = 0.72;
 const BORDER_THICKNESS: f32 = 4.0;
 
 #[derive(Component)]
@@ -36,8 +50,23 @@ struct ComputerPaddle;
 struct MiddlePlayer;
 
 #[derive(Component)]
+struct Treasure;
+
+#[derive(Component, Clone, Copy)]
+enum TreasureKind {
+    Plus,
+    Minus,
+    Clock,
+}
+
+#[derive(Component)]
 struct Ball {
     velocity: Vec2,
+}
+
+#[derive(Resource, Default)]
+struct LastHit {
+    player: PlayerOwner,
 }
 
 #[derive(Resource, Default)]
@@ -52,9 +81,32 @@ struct ScoreText;
 #[derive(Component)]
 struct FpsText;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MiddleSpawnSide {
+    Human,
+    Computer,
+}
+
+impl MiddleSpawnSide {
+    fn opponent(self) -> Self {
+        match self {
+            MiddleSpawnSide::Human => MiddleSpawnSide::Computer,
+            MiddleSpawnSide::Computer => MiddleSpawnSide::Human,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum PlayerOwner {
+    #[default]
+    Human,
+    Computer,
+}
+
 fn main() {
     App::new()
         .insert_resource(Score::default())
+        .insert_resource(LastHit::default())
         .add_plugins((
             DefaultPlugins.set(WindowPlugin {
                 primary_window: Some(Window {
@@ -74,6 +126,7 @@ fn main() {
                 (
                     paddle_movement,
                     computer_paddle_movement,
+                    middle_player_movement,
                     ball_movement,
                     ball_collision,
                     update_score_text,
@@ -92,10 +145,7 @@ fn setup(mut commands: Commands) {
 
     // Sol raket
     commands.spawn((
-        Sprite::from_color(
-            Color::srgb(0.15, 0.9, 0.45),
-            Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT),
-        ),
+        Sprite::from_color(HUMAN_COLOR, Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT)),
         Transform::from_xyz(-550.0, 0.0, 0.0),
         Paddle { player: 1 },
         HumanPaddle,
@@ -103,10 +153,7 @@ fn setup(mut commands: Commands) {
 
     // Sağ raket (bilgisayar)
     commands.spawn((
-        Sprite::from_color(
-            Color::srgb(1.0, 0.25, 0.35),
-            Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT),
-        ),
+        Sprite::from_color(COMPUTER_COLOR, Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT)),
         Transform::from_xyz(550.0, 0.0, 0.0),
         Paddle { player: 2 },
         ComputerPaddle,
@@ -121,7 +168,7 @@ fn setup(mut commands: Commands) {
         },
     ));
 
-    spawn_middle_players(&mut commands);
+    spawn_treasures(&mut commands);
 
     commands.spawn((
         Text::new("0 - 0"),
@@ -184,33 +231,91 @@ fn spawn_borders(commands: &mut Commands) {
     ));
 }
 
-fn spawn_middle_players(commands: &mut Commands) {
+fn spawn_treasures(commands: &mut Commands) {
     let mut rng = SimpleRng::from_time();
 
-    for index in 0..MIDDLE_PLAYER_COUNT {
-        let color = if index % 2 == 0 {
-            Color::srgb(0.2, 0.85, 1.0)
-        } else {
-            Color::srgb(1.0, 0.35, 0.45)
-        };
-
-        spawn_middle_player_with(&mut rng, commands, color);
+    for _ in 0..TREASURE_COUNT {
+        spawn_treasure(&mut rng, commands);
     }
 }
 
-fn spawn_middle_player(commands: &mut Commands) {
-    let mut rng = SimpleRng::from_time();
-    let color = if rng.next_f32() > 0.5 {
-        Color::srgb(0.2, 0.85, 1.0)
-    } else {
-        Color::srgb(1.0, 0.35, 0.45)
+fn spawn_treasure(rng: &mut SimpleRng, commands: &mut Commands) {
+    let x = rng.range(-120.0, 120.0);
+    let y = rng.range(-240.0, 240.0);
+    let kind = random_treasure_kind(rng);
+    let color = match kind {
+        TreasureKind::Plus => Color::srgb(1.0, 0.92, 0.25),
+        TreasureKind::Minus => Color::srgb(1.0, 0.45, 0.25),
+        TreasureKind::Clock => Color::srgb(0.55, 0.85, 1.0),
     };
 
-    spawn_middle_player_with(&mut rng, commands, color);
+    commands
+        .spawn((Transform::from_xyz(x, y, 0.0), Treasure, kind))
+        .with_children(|parent| {
+            match kind {
+                TreasureKind::Plus => {
+                    parent.spawn((
+                        Sprite::from_color(color, Vec2::new(TREASURE_SIZE, TREASURE_ARM_THICKNESS)),
+                        Transform::from_xyz(0.0, 0.0, 0.0),
+                    ));
+                    parent.spawn((
+                        Sprite::from_color(color, Vec2::new(TREASURE_ARM_THICKNESS, TREASURE_SIZE)),
+                        Transform::from_xyz(0.0, 0.0, 0.0),
+                    ));
+                }
+                TreasureKind::Minus => {
+                    parent.spawn((
+                        Sprite::from_color(color, Vec2::new(TREASURE_SIZE, TREASURE_ARM_THICKNESS)),
+                        Transform::from_xyz(0.0, 0.0, 0.0),
+                    ));
+                }
+                TreasureKind::Clock => {
+                    parent.spawn((
+                        Sprite::from_color(color, Vec2::new(TREASURE_SIZE, TREASURE_SIZE)),
+                        Transform::from_xyz(0.0, 0.0, 0.0),
+                    ));
+                    parent.spawn((
+                        Sprite::from_color(
+                            Color::BLACK,
+                            Vec2::new(TREASURE_ARM_THICKNESS * 0.45, TREASURE_SIZE * 0.35),
+                        ),
+                        Transform::from_xyz(0.0, TREASURE_SIZE * 0.12, 1.0),
+                    ));
+                    parent.spawn((
+                        Sprite::from_color(
+                            Color::BLACK,
+                            Vec2::new(TREASURE_SIZE * 0.28, TREASURE_ARM_THICKNESS * 0.45),
+                        ),
+                        Transform::from_xyz(TREASURE_SIZE * 0.12, 0.0, 1.0),
+                    ));
+                }
+            }
+        });
 }
 
-fn spawn_middle_player_with(rng: &mut SimpleRng, commands: &mut Commands, color: Color) {
-    let mut x = rng.range(-320.0, 320.0);
+fn random_treasure_kind(rng: &mut SimpleRng) -> TreasureKind {
+    let roll = rng.next_f32();
+
+    if roll < 0.5 {
+        TreasureKind::Plus
+    } else if roll < 0.78 {
+        TreasureKind::Minus
+    } else {
+        TreasureKind::Clock
+    }
+}
+
+fn spawn_middle_player(commands: &mut Commands, side: MiddleSpawnSide) {
+    let mut rng = SimpleRng::from_time();
+
+    spawn_middle_player_with(&mut rng, commands, side);
+}
+
+fn spawn_middle_player_with(rng: &mut SimpleRng, commands: &mut Commands, side: MiddleSpawnSide) {
+    let mut x = match side {
+        MiddleSpawnSide::Human => rng.range(80.0, 320.0),
+        MiddleSpawnSide::Computer => rng.range(-320.0, -80.0),
+    };
     let mut y = rng.range(-220.0, 220.0);
 
     if x.abs() < 80.0 && y.abs() < 80.0 {
@@ -219,10 +324,39 @@ fn spawn_middle_player_with(rng: &mut SimpleRng, commands: &mut Commands, color:
     }
 
     commands.spawn((
-        Sprite::from_color(color, Vec2::new(MIDDLE_PLAYER_WIDTH, MIDDLE_PLAYER_HEIGHT)),
+        Sprite::from_color(
+            middle_player_color(x, 0.0),
+            Vec2::new(MIDDLE_PLAYER_WIDTH, MIDDLE_PLAYER_HEIGHT),
+        ),
         Transform::from_xyz(x, y, 0.0),
         MiddlePlayer,
     ));
+}
+
+fn middle_player_color(x: f32, closeness: f32) -> Color {
+    let glow = 0.25 * closeness;
+
+    if x > 0.0 {
+        Color::srgb(
+            (0.0 + glow).min(1.0),
+            (0.45 + glow).min(1.0),
+            (0.7 + glow).min(1.0),
+        )
+    } else {
+        Color::srgb(
+            (0.9 + glow).min(1.0),
+            (0.62 + glow).min(1.0),
+            (0.0 + glow).min(1.0),
+        )
+    }
+}
+
+fn middle_player_side(x: f32) -> MiddleSpawnSide {
+    if x > 0.0 {
+        MiddleSpawnSide::Human
+    } else {
+        MiddleSpawnSide::Computer
+    }
 }
 
 struct SimpleRng {
@@ -291,27 +425,81 @@ fn paddle_movement(
 fn computer_paddle_movement(
     time: Res<Time>,
     mut queries: ParamSet<(
-        Query<&Transform, (With<Ball>, Without<Paddle>)>,
+        Query<(&Transform, &Ball), Without<Paddle>>,
         Query<&mut Transform, (With<ComputerPaddle>, Without<HumanPaddle>)>,
     )>,
 ) {
-    let ball_y = {
+    let (target_y, speed) = {
         let ball_query = queries.p0();
-        let ball_transform = ball_query.single().unwrap();
-        ball_transform.translation.y
+        let (ball_transform, ball) = ball_query.single().unwrap();
+        let approach =
+            ((ball_transform.translation.x + WINDOW_WIDTH / 2.0) / WINDOW_WIDTH).clamp(0.0, 1.0);
+        let speed = COMPUTER_PADDLE_MIN_SPEED
+            + (COMPUTER_PADDLE_MAX_SPEED - COMPUTER_PADDLE_MIN_SPEED) * approach;
+        let tracking_error = COMPUTER_TRACKING_ERROR
+            * (ball_transform.translation.x * 0.013 + ball_transform.translation.y * 0.021).sin();
+
+        (
+            ball_transform.translation.y + tracking_error,
+            speed.min(ball.velocity.length() * 0.68),
+        )
     };
     let mut paddle_query = queries.p1();
     let mut paddle_transform = paddle_query.single_mut().unwrap();
 
-    let distance = ball_y - paddle_transform.translation.y;
+    let distance = target_y - paddle_transform.translation.y;
 
     if distance.abs() > COMPUTER_DEAD_ZONE {
-        let max_step = COMPUTER_PADDLE_SPEED * time.delta_secs();
+        let max_step = speed * time.delta_secs();
         paddle_transform.translation.y += distance.clamp(-max_step, max_step);
     }
 
     let limit = WINDOW_HEIGHT / 2.0 - PADDLE_HEIGHT / 2.0;
     paddle_transform.translation.y = paddle_transform.translation.y.clamp(-limit, limit);
+}
+
+fn middle_player_movement(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut queries: ParamSet<(
+        Query<&Transform, With<Ball>>,
+        Query<(&mut Transform, &mut Sprite), With<MiddlePlayer>>,
+    )>,
+) {
+    let ball_position = {
+        let ball_query = queries.p0();
+        ball_query.single().unwrap().translation.truncate()
+    };
+
+    let mut human_direction = 0.0;
+    if keyboard.pressed(KeyCode::KeyW) {
+        human_direction += 1.0;
+    }
+    if keyboard.pressed(KeyCode::KeyS) {
+        human_direction -= 1.0;
+    }
+
+    let delta = time.delta_secs();
+    let limit = WINDOW_HEIGHT / 2.0 - MIDDLE_PLAYER_HEIGHT / 2.0;
+    let mut middle_player_query = queries.p1();
+
+    for (mut transform, mut sprite) in &mut middle_player_query {
+        let distance_to_ball = transform.translation.truncate().distance(ball_position);
+        let closeness = 1.0 - (distance_to_ball / MIDDLE_PLAYER_SPEED_DISTANCE).clamp(0.0, 1.0);
+        let speed = MIDDLE_PLAYER_BASE_SPEED + MIDDLE_PLAYER_NEAR_SPEED_BONUS * closeness;
+
+        if transform.translation.x > 0.0 {
+            transform.translation.y += human_direction * speed * delta;
+        } else {
+            let distance_y = ball_position.y - transform.translation.y;
+            let max_step = speed * delta;
+            transform.translation.y += distance_y.clamp(-max_step, max_step);
+        }
+
+        transform.translation.y = transform.translation.y.clamp(-limit, limit);
+        transform.scale = Vec3::splat(1.0 + (MIDDLE_PLAYER_MAX_SCALE - 1.0) * closeness);
+        sprite.color = middle_player_color(transform.translation.x, closeness);
+    }
 }
 
 fn ball_movement(time: Res<Time>, mut query: Query<(&mut Transform, &Ball)>) {
@@ -325,8 +513,12 @@ fn ball_movement(time: Res<Time>, mut query: Query<(&mut Transform, &Ball)>) {
 fn reset_game(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut score: ResMut<Score>,
-    mut ball_query: Query<(&mut Ball, &mut Transform), With<Ball>>,
-    mut paddle_query: Query<&mut Transform, With<Paddle>>,
+    mut queries: ParamSet<(
+        Query<(&mut Ball, &mut Transform), With<Ball>>,
+        Query<&mut Transform, With<Paddle>>,
+        Query<Entity, With<Treasure>>,
+    )>,
+    mut commands: Commands,
 ) {
     if !keyboard.just_pressed(KeyCode::KeyR) {
         return;
@@ -335,21 +527,32 @@ fn reset_game(
     score.player = 0;
     score.computer = 0;
 
-    let (mut ball, mut ball_transform) = ball_query.single_mut().unwrap();
-    ball_transform.translation = Vec3::ZERO;
-    ball.velocity = Vec2::new(BALL_SPEED, BALL_SPEED);
+    {
+        let mut ball_query = queries.p0();
+        let (mut ball, mut ball_transform) = ball_query.single_mut().unwrap();
+        ball_transform.translation = Vec3::ZERO;
+        ball.velocity = Vec2::new(BALL_SPEED, BALL_SPEED);
+    }
 
+    let mut paddle_query = queries.p1();
     for mut paddle_transform in &mut paddle_query {
         paddle_transform.translation.y = 0.0;
+    }
+
+    {
+        let treasure_query = queries.p2();
+        respawn_treasure(&mut commands, treasure_query.iter());
     }
 }
 
 fn ball_collision(
     mut commands: Commands,
     mut score: ResMut<Score>,
+    mut last_hit: ResMut<LastHit>,
     mut ball_query: Query<(&mut Ball, &mut Transform), With<Ball>>,
-    paddle_query: Query<&Transform, (With<Paddle>, Without<Ball>)>,
+    paddle_query: Query<(&Paddle, &Transform), Without<Ball>>,
     middle_player_query: Query<(Entity, &Transform), (With<MiddlePlayer>, Without<Ball>)>,
+    treasure_query: Query<(Entity, &Transform, &TreasureKind), (With<Treasure>, Without<Ball>)>,
 ) {
     let (mut ball, mut ball_transform) = ball_query.single_mut().unwrap();
 
@@ -370,16 +573,33 @@ fn ball_collision(
     }
 
     // Raket çarpışmaları
-    for paddle_transform in &paddle_query {
-        bounce_ball_from_body(
+    for (paddle, paddle_transform) in &paddle_query {
+        let did_hit = bounce_ball_from_body(
             &mut ball,
             &mut ball_transform,
             paddle_transform,
             Vec2::new(PADDLE_WIDTH, PADDLE_HEIGHT),
         );
+
+        if did_hit {
+            last_hit.player = if paddle.player == 1 {
+                PlayerOwner::Human
+            } else {
+                PlayerOwner::Computer
+            };
+            aim_ball_at_opponent(&mut ball, last_hit.player);
+        }
     }
 
-    for (middle_player_entity, middle_player_transform) in &middle_player_query {
+    for (_, middle_player_transform) in &middle_player_query {
+        let mx = middle_player_transform.translation.x;
+        let bx = ball_transform.translation.x;
+
+        // Arkadan yaklaşan top orta parçaların içinden geçsin
+        if (mx > 0.0 && bx > mx) || (mx < 0.0 && bx < mx) {
+            continue;
+        }
+
         let did_hit = bounce_ball_from_body(
             &mut ball,
             &mut ball_transform,
@@ -388,21 +608,94 @@ fn ball_collision(
         );
 
         if did_hit {
-            commands.entity(middle_player_entity).despawn();
-            spawn_middle_player(&mut commands);
+            let owner = match middle_player_side(mx) {
+                MiddleSpawnSide::Human => PlayerOwner::Human,
+                MiddleSpawnSide::Computer => PlayerOwner::Computer,
+            };
+
+            last_hit.player = owner;
+            aim_ball_at_opponent(&mut ball, owner);
+        }
+    }
+
+    for (treasure_entity, treasure_transform, treasure_kind) in &treasure_query {
+        let did_hit = bounce_ball_from_body(
+            &mut ball,
+            &mut ball_transform,
+            treasure_transform,
+            Vec2::splat(TREASURE_SIZE),
+        );
+
+        if did_hit {
+            let side = match last_hit.player {
+                PlayerOwner::Human => MiddleSpawnSide::Human,
+                PlayerOwner::Computer => MiddleSpawnSide::Computer,
+            };
+
+            commands.entity(treasure_entity).despawn();
+
+            match *treasure_kind {
+                TreasureKind::Plus => {
+                    let side_piece_count = middle_player_query
+                        .iter()
+                        .filter(|(_, transform)| middle_player_side(transform.translation.x) == side)
+                        .count();
+
+                    if side_piece_count < MAX_MIDDLE_PLAYERS_PER_SIDE {
+                        spawn_middle_player(&mut commands, side);
+                    }
+                }
+                TreasureKind::Minus => {
+                    let target_side = side.opponent();
+                    if let Some((entity, _)) = middle_player_query
+                        .iter()
+                        .find(|(_, transform)| middle_player_side(transform.translation.x) == target_side)
+                    {
+                        commands.entity(entity).despawn();
+                    }
+                }
+                TreasureKind::Clock => {
+                    slow_down_ball(&mut ball);
+                }
+            }
+
+            let mut rng = SimpleRng::from_time();
+            spawn_treasure(&mut rng, &mut commands);
         }
     }
 
     // Sayı olduysa resetle
+    let mut did_score = false;
+
     if ball_transform.translation.x > WINDOW_WIDTH / 2.0 {
         score.player += 1;
         ball_transform.translation = Vec3::ZERO;
-        ball.velocity.x *= -1.0;
+        ball.velocity = Vec2::new(-BALL_SPEED, BALL_SPEED);
+        did_score = true;
     } else if ball_transform.translation.x < -WINDOW_WIDTH / 2.0 {
         score.computer += 1;
         ball_transform.translation = Vec3::ZERO;
-        ball.velocity.x *= -1.0;
+        ball.velocity = Vec2::new(BALL_SPEED, BALL_SPEED);
+        did_score = true;
     }
+
+    if did_score {
+        respawn_treasure(
+            &mut commands,
+            treasure_query
+                .iter()
+                .map(|(treasure_entity, _, _)| treasure_entity),
+        );
+    }
+}
+
+fn respawn_treasure(commands: &mut Commands, treasure_entities: impl Iterator<Item = Entity>) {
+    for entity in treasure_entities {
+        commands.entity(entity).despawn();
+    }
+
+    let mut rng = SimpleRng::from_time();
+    spawn_treasure(&mut rng, commands);
 }
 
 fn bounce_ball_from_body(
@@ -425,6 +718,7 @@ fn bounce_ball_from_body(
 
         if ball.velocity.x.signum() != direction {
             ball.velocity.x *= -1.0;
+            speed_up_ball(ball);
         }
     } else {
         let direction = if offset.y >= 0.0 { 1.0 } else { -1.0 };
@@ -432,10 +726,36 @@ fn bounce_ball_from_body(
 
         if ball.velocity.y.signum() != direction {
             ball.velocity.y *= -1.0;
+            speed_up_ball(ball);
         }
     }
 
     true
+}
+
+fn speed_up_ball(ball: &mut Ball) {
+    let speed = ball.velocity.length();
+
+    if speed > 0.0 && speed < BALL_MAX_SPEED {
+        ball.velocity = (ball.velocity * BALL_SPEEDUP_ON_HIT).clamp_length_max(BALL_MAX_SPEED);
+    }
+}
+
+fn slow_down_ball(ball: &mut Ball) {
+    let speed = ball.velocity.length();
+
+    if speed > BALL_SPEED {
+        ball.velocity = (ball.velocity * CLOCK_SLOWDOWN).clamp_length_min(BALL_SPEED);
+    }
+}
+
+fn aim_ball_at_opponent(ball: &mut Ball, owner: PlayerOwner) {
+    let x_speed = ball.velocity.x.abs().max(BALL_SPEED * 0.55);
+
+    ball.velocity.x = match owner {
+        PlayerOwner::Human => x_speed,
+        PlayerOwner::Computer => -x_speed,
+    };
 }
 
 fn update_score_text(score: Res<Score>, mut query: Query<&mut Text, With<ScoreText>>) {

@@ -145,13 +145,20 @@ fn paddle_movement(
 
 fn computer_paddle_movement(
     time: Res<Time>,
-    ball_query: Query<&Transform, (With<Ball>, Without<Paddle>)>,
-    mut paddle_query: Query<&mut Transform, (With<ComputerPaddle>, Without<HumanPaddle>)>,
+    mut queries: ParamSet<(
+        Query<&Transform, (With<Ball>, Without<Paddle>)>,
+        Query<&mut Transform, (With<ComputerPaddle>, Without<HumanPaddle>)>,
+    )>,
 ) {
-    let ball_transform = ball_query.single().unwrap();
+    let ball_y = {
+        let ball_query = queries.p0();
+        let ball_transform = ball_query.single().unwrap();
+        ball_transform.translation.y
+    };
+    let mut paddle_query = queries.p1();
     let mut paddle_transform = paddle_query.single_mut().unwrap();
 
-    let distance = ball_transform.translation.y - paddle_transform.translation.y;
+    let distance = ball_y - paddle_transform.translation.y;
 
     if distance.abs() > COMPUTER_DEAD_ZONE {
         let max_step = COMPUTER_PADDLE_SPEED * time.delta_secs();
